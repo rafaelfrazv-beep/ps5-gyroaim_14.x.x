@@ -10,9 +10,9 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cache="$root/.deps"
 sdk="$cache/ps5-payload-sdk"
 
-sdk_version="v0.42"
+sdk_version="v0.50"
 sdk_url="https://github.com/ps5-payload-dev/sdk/releases/download/$sdk_version/ps5-payload-sdk.zip"
-sdk_hash="8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da"
+sdk_hash="2993a69e52fea04a32bf1753318fc60b3f918ab635bdf946870e7d1849557bb2"
 
 if [[ -n ${PS5_PAYLOAD_SDK:-} ]]; then
     if [[ ! -x "$PS5_PAYLOAD_SDK/bin/prospero-clang" ]]; then
