@@ -144,8 +144,11 @@ static int set_page_prot(pid_t pid, intptr_t addr, size_t len, int prot)
     if (ga_kstuff_mprotect(pid, addr, len, prot) == 0)
         return 0;
 
-    if (kernel_mprotect(pid, addr, len, prot) != 0)
+    if (kernel_mprotect(pid, addr, len, prot) != 0) {
+        ga_log("inject: kernel_mprotect(0x%lx, %zu, 0x%x) also failed",
+               (long)addr, len, prot);
         return -1;
+    }
 
     /* Retry remote mprotect now that max_protection has been widened;
      * even if the kernel already updated the mapping, this flushes TLB. */
@@ -159,8 +162,8 @@ static int write_slot(pid_t pid, intptr_t slot, uint64_t value, uint32_t prot)
     intptr_t page = slot & ~(intptr_t)(TARGET_PAGE - 1);
     int rc = -1;
 
-    if (ga_kstuff_mprotect(pid, page, TARGET_PAGE,
-                           PROT_READ | PROT_WRITE) != 0) {
+    if (set_page_prot(pid, page, TARGET_PAGE,
+                      PROT_READ | PROT_WRITE) != 0) {
         ga_log("inject: could not make 0x%lx writable", (long)page);
         return -1;
     }
@@ -168,8 +171,8 @@ static int write_slot(pid_t pid, intptr_t slot, uint64_t value, uint32_t prot)
         rc = 0;
 
     /* Always put the protection back, even if the write failed. */
-    if (ga_kstuff_mprotect(pid, page, TARGET_PAGE,
-                           prot ? (int)prot : PROT_READ) != 0)
+    if (set_page_prot(pid, page, TARGET_PAGE,
+                      prot ? (int)prot : PROT_READ) != 0)
         ga_log("inject: warning, could not restore protection on 0x%lx",
                (long)page);
     return rc;
@@ -336,8 +339,8 @@ int ga_inject_install(const ga_target_t *t, const ga_slot_t *slots,
             }
         }
 
-        if (ga_kstuff_mprotect(t->pid, out->code, code_len,
-                               PROT_READ | PROT_EXEC) != 0) {
+        if (set_page_prot(t->pid, out->code, code_len,
+                          PROT_READ | PROT_EXEC) != 0) {
             ga_log("inject: could not make the stub executable");
             goto fail_unmap;
         }
