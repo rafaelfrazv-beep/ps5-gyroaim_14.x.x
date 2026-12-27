@@ -136,23 +136,26 @@ static int verify_game(pid_t pid, intptr_t addr, const void *src, size_t len)
 }
 
 /* On 14.xx, remote SYS_mprotect rejects raising permissions above the
- * vm_map_entry's max_protection. When that happens, widen via the SDK's
- * kernel_mprotect() and retry the remote syscall so the game's PTEs/TLB
- * are updated cleanly. */
-static int set_page_prot(pid_t pid, intptr_t addr, size_t len, int prot)
+ * vm_map_entry's max_protection. When falling back to kernel_mprotect(),
+ * always widen with RWX rather than narrowing with RX or R so we never strip
+ * PROT_WRITE from the adjacent shared args page or neighboring game data
+ * sharing the same vm_map_entry. */
+static int raise_page_prot(pid_t pid, intptr_t addr, size_t len, int prot)
 {
     if (ga_kstuff_mprotect(pid, addr, len, prot) == 0)
         return 0;
 
-    if (kernel_mprotect(pid, addr, len, prot) != 0) {
-        ga_log("inject: kernel_mprotect(0x%lx, %zu, 0x%x) also failed",
-               (long)addr, len, prot);
+    int krc = kernel_mprotect(pid, addr, len,
+                              PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (krc != 0) {
+        ga_log("inject: kernel_mprotect(0x%lx, %zu, RWX) failed (%d)",
+               (long)addr, len, krc);
         return -1;
     }
 
-    /* Retry remote mprotect now that max_protection has been widened;
-     * even if the kernel already updated the mapping, this flushes TLB. */
-    ga_kstuff_mprotect(pid, addr, len, prot);
+    int retry = ga_kstuff_mprotect(pid, addr, len, prot);
+    ga_log("inject: kernel_mprotect(0x%lx, %zu, RWX) ok; remote mprotect(0x%x) -> %d",
+           (long)addr, len, prot, retry);
     return 0;
 }
 
@@ -162,18 +165,21 @@ static int write_slot(pid_t pid, intptr_t slot, uint64_t value, uint32_t prot)
     intptr_t page = slot & ~(intptr_t)(TARGET_PAGE - 1);
     int rc = -1;
 
-    if (set_page_prot(pid, page, TARGET_PAGE,
-                      PROT_READ | PROT_WRITE) != 0) {
+    if (raise_page_prot(pid, page, TARGET_PAGE,
+                        PROT_READ | PROT_WRITE) != 0) {
         ga_log("inject: could not make 0x%lx writable", (long)page);
         return -1;
     }
     if (kernel_proc_copyin(pid, &value, slot, sizeof(value)) == 0)
         rc = 0;
 
-    /* Always put the protection back, even if the write failed. */
-    if (set_page_prot(pid, page, TARGET_PAGE,
-                      prot ? (int)prot : PROT_READ) != 0)
-        ga_log("inject: warning, could not restore protection on 0x%lx",
+    /* Only restore read-only via remote SYS_mprotect (never kernel_mprotect),
+     * so we never risk stripping write permission from adjacent pages in the
+     * same vm_map_entry. Leaving one GOT page writable is harmless if the
+     * remote restore fails. */
+    if (ga_kstuff_mprotect(pid, page, TARGET_PAGE,
+                           prot ? (int)prot : PROT_READ) != 0)
+        ga_log("inject: note, left 0x%lx writable after slot write",
                (long)page);
     return rc;
 }
@@ -339,8 +345,8 @@ int ga_inject_install(const ga_target_t *t, const ga_slot_t *slots,
             }
         }
 
-        if (set_page_prot(t->pid, out->code, code_len,
-                          PROT_READ | PROT_EXEC) != 0) {
+        if (raise_page_prot(t->pid, out->code, code_len,
+                            PROT_READ | PROT_EXEC) != 0) {
             ga_log("inject: could not make the stub executable");
             goto fail_unmap;
         }
