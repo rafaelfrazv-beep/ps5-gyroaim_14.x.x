@@ -135,6 +135,24 @@ static int verify_game(pid_t pid, intptr_t addr, const void *src, size_t len)
     return 0;
 }
 
+/* On 14.xx, remote SYS_mprotect rejects raising permissions above the
+ * vm_map_entry's max_protection. When that happens, widen via the SDK's
+ * kernel_mprotect() and retry the remote syscall so the game's PTEs/TLB
+ * are updated cleanly. */
+static int set_page_prot(pid_t pid, intptr_t addr, size_t len, int prot)
+{
+    if (ga_kstuff_mprotect(pid, addr, len, prot) == 0)
+        return 0;
+
+    if (kernel_mprotect(pid, addr, len, prot) != 0)
+        return -1;
+
+    /* Retry remote mprotect now that max_protection has been widened;
+     * even if the kernel already updated the mapping, this flushes TLB. */
+    ga_kstuff_mprotect(pid, addr, len, prot);
+    return 0;
+}
+
 /* Writes one pointer into a page that is normally read-only. */
 static int write_slot(pid_t pid, intptr_t slot, uint64_t value, uint32_t prot)
 {
